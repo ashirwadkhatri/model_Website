@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube Comment Sentiment</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1b1f24;--muted:#6a737d;--line:#e2e5e9;--pos:#1a8f4c;--neg:#d23f3f;--neu:#8d99ae;--accent:#3b5bdb}
+@media (prefers-color-scheme:dark){:root{--bg:#14161a;--card:#1d2026;--text:#e8eaed;--muted:#98a1ab;--line:#2c313a;--pos:#3fb97a;--neg:#ef6b6b;--neu:#98a1ab;--accent:#7b93f5}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:22px;margin:0 0 4px}.sub{color:var(--muted);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+form{display:grid;gap:12px}
+.row{display:flex;gap:12px;flex-wrap:wrap}.row>label{flex:1 1 150px;display:grid;gap:4px;font-size:13px;color:var(--muted)}
+input,select,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+button{background:var(--accent);color:#fff;border:0;font-weight:600;cursor:pointer}button:disabled{opacity:.6;cursor:wait}
+#msg{margin:16px 0;color:var(--muted)}#msg.err{color:var(--neg)}
+.bar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--line);margin:10px 0}
+.bar i{display:block}.bar .p{background:var(--pos)}.bar .u{background:var(--neu)}.bar .n{background:var(--neg)}
+.stats{display:flex;gap:18px;flex-wrap:wrap;font-weight:600}.p-t{color:var(--pos)}.u-t{color:var(--neu)}.n-t{color:var(--neg)}
+.note{font-size:13px;color:var(--muted);margin-top:8px}
+.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:16px}
+@media (max-width:900px){.cols{grid-template-columns:1fr}}
+.col h2{font-size:16px;margin:0 0 8px}.list{display:grid;gap:8px;max-height:70vh;overflow:auto}
+.c{border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--bg)}
+.c p{margin:0 0 6px;white-space:pre-wrap;word-break:break-word}.meta{font-size:12px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap}
+.empty{color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+<h1>YouTube Comment Sentiment</h1>
+<p class="sub">Paste a video link. Comments are filtered, then labelled Positive, Neutral or Negative by your model.</p>
+<form class="card" id="f">
+  <input id="url" placeholder="https://www.youtube.com/watch?v=…" required>
+  <div class="row">
+    <label>Sort comments by
+      <select id="order"><option value="newest">Newest first</option><option value="liked">Most liked first</option><option value="oldest">Oldest first</option></select></label>
+    <label>Comments to fetch
+      <select id="count"><option value="300">300</option><option value="750" selected>750 (recommended)</option><option value="1500">1500</option></select></label>
+    <label>Minimum confidence
+      <select id="minc"><option value="0">Any</option><option value="0.7">70%</option><option value="0.9">90%</option></select></label>
+  </div>
+  <button id="go">Analyze comments</button>
+</form>
+<div id="msg"></div>
+<section id="out" hidden>
+  <div class="card">
+    <strong id="title"></strong>
+    <div class="bar"><i class="p" id="bp"></i><i class="u" id="bu"></i><i class="n" id="bn"></i></div>
+    <div class="stats"><span class="p-t" id="sp"></span><span class="u-t" id="su"></span><span class="n-t" id="sn"></span><span id="ss"></span></div>
+    <div class="note" id="skip"></div><div class="note" id="trunc"></div>
+  </div>
+  <div class="cols">
+    <div class="col"><h2 class="p-t">Positive</h2><div class="list" id="lp"></div></div>
+    <div class="col"><h2 class="u-t">Neutral</h2><div class="list" id="lu"></div></div>
+    <div class="col"><h2 class="n-t">Negative</h2><div class="list" id="ln"></div></div>
+  </div>
+</section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const NAMES = {too_short:"too short", non_latin_script:"non-English script", hinglish:"Hinglish",
+  other_language_or_noise:"other language or noise", duplicate:"duplicates",
+  model_filtered:"Hinglish or filtered by model"};
+let data = null;
+
+$("#f").addEventListener("submit", async e => {
+  e.preventDefault();
+  const go = $("#go"); go.disabled = true;
+  setMsg("Fetching and scoring comments… this can take up to a minute.");
+  $("#out").hidden = true;
+  try {
+    const r = await fetch("/api/analyze", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({url:$("#url").value, order:$("#order").value, count:+$("#count").value})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || "Something went wrong.");
+    data = j; setMsg(""); render();
+  } catch (err) { setMsg(err.message, true); }
+  go.disabled = false;
+});
+$("#minc").addEventListener("change", () => data && render());
+
+function setMsg(t, err) { const m = $("#msg"); m.textContent = t; m.className = err ? "err" : ""; }
+
+function card(c) {
+  const d = document.createElement("div"); d.className = "c";
+  const p = document.createElement("p"); p.textContent = c.text;
+  const m = document.createElement("div"); m.className = "meta";
+  const when = c.published ? new Date(c.published).toLocaleDateString() : "";
+  m.textContent = [c.author, `${c.likes} likes`, when, `${Math.round(c.confidence*100)}% confident`].filter(Boolean).join(" · ");
+  d.append(p, m); return d;
+}
+function fill(el, items) {
+  el.replaceChildren();
+  if (!items.length) { el.innerHTML = '<div class="empty">No comments.</div>'; return; }
+  items.forEach(c => el.append(card(c)));
+}
+function render() {
+  const min = +$("#minc").value, ok = c => c.confidence >= min;
+  const pos = data.positive.filter(ok), neu = (data.neutral || []).filter(ok), neg = data.negative.filter(ok);
+  const n = pos.length + neu.length + neg.length;
+  const pc = k => n ? k / n * 100 : 0;
+  $("#title").textContent = data.video.title;
+  $("#bp").style.width = pc(pos.length) + "%"; $("#bu").style.width = pc(neu.length) + "%"; $("#bn").style.width = pc(neg.length) + "%";
+  $("#sp").textContent = `Positive ${pos.length} (${pc(pos.length).toFixed(1)}%)`;
+  $("#su").textContent = `Neutral ${neu.length} (${pc(neu.length).toFixed(1)}%)`;
+  $("#sn").textContent = `Negative ${neg.length} (${pc(neg.length).toFixed(1)}%)`;
+  $("#ss").textContent = `${n} scored`;
+  const sk = Object.entries(data.skipped).map(([k, v]) => `${v} ${NAMES[k] || k}`).join(", ");
+  $("#skip").textContent = `Fetched ${data.fetched}, scored ${data.scored}.` + (sk ? ` Filtered out: ${sk}.` : "");
+  $("#trunc").textContent = data.truncated
+    ? "This video has more comments than the fetch limit, so the “oldest” comments shown are the oldest among the most recent ones fetched, not the very first on the video." : "";
+  if (data.order === "liked") $("#trunc").textContent += " “Most liked” is ranked among the comments fetched, not the whole video.";
+  fill($("#lp"), pos); fill($("#lu"), neu); fill($("#ln"), neg); $("#out").hidden = false;
+}
+</script>
+</body>
+</html>
